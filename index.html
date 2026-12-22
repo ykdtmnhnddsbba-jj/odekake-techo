@@ -98,7 +98,7 @@ textarea.inp{resize:vertical;min-height:70px}
 <nav class="tabs" id="nav"></nav>
 <div id="sheet"><div class="sbox" id="sbox"></div></div>
 <div id="toast"></div>
-<script src="../portal/lib/techo-google.js"></script>
+<script src="../portal/lib/techo-google.js?v=2"></script>
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -215,34 +215,38 @@ let gMsg=GA?GA.message():'共通ファイル（portal/lib/techo-google.js）を�
 let driveFileId=settings.drive_file_id||null,syncing=false,syncTimer=null;
 function tokenOk(){const t=GA&&GA.token();return !!(t&&Date.now()<t.e-60000)}
 function setSync(s){
+  if(GA)GA.note(s);
   const map={off:['☁ Drive未連携',''],need:['☁ 要再接続','bad'],ok:['☁ 同期済み','ok'],dirty:['☁ 未同期…','bad'],busy:['☁ 同期中…',''],bad:['☁ 同期エラー','bad']};
   const [t,cls]=map[s]||map.off,c=$('#syncChip');c.textContent=t;c.className='chip '+cls;
 }
 async function driveSync(interactive){
   if(syncing||!GA)return false;
-  if(!tokenOk()){if(interactive){GA.redirect('',GA.DRIVE);return false}setSync('need');return false}
   syncing=true;setSync('busy');
+  if(!(await GA.ensure(interactive))){                 // 切れていれば画面を動かさずに取り直す
+    syncing=false;setSync(GA.failState());
+    if(interactive&&navigator.onLine===false)toast('いまは通信できません。変更はこの端末に残り、つながったら自動で同期します',5000);
+    else if(interactive)GA.redirect('',GA.DRIVE);
+    return false;
+  }
   try{
     // 読み込めないときは syncFile が例外を出す → 保存しない（他の端末の変更を消さないため）
     const id=await GA.syncFile(DRIVE_NAME,driveFileId,remote=>{db=mergeDb(db,remote);saveLocal();render()},()=>JSON.stringify(exportObj(),null,1));
     driveFileId=settings.drive_file_id=id;settings.drive_linked=true;saveSettings();setSync('ok');return true;
   }catch(e){
     if(e&&e.forget){driveFileId=settings.drive_file_id=null;saveSettings()}
-    setSync(interactive?'bad':'need');if(interactive)toast(e.message,5000);console.warn(e);return false;
+    setSync(interactive?'bad':GA.failState(e));if(interactive)toast(e.message,5000);console.warn(e);return false;
   }finally{syncing=false}
 }
 function scheduleSync(){
   if(!settings.drive_linked)return;
   setSync('dirty');clearTimeout(syncTimer);
-  syncTimer=setTimeout(()=>{if(tokenOk())driveSync(false);else setSync('need')},2500);
+  const go=()=>{if(syncing){syncTimer=setTimeout(go,1000);return}driveSync(false)};   // 送っている間の変更は、終わってから送る
+  syncTimer=setTimeout(go,2500);
 }
 function gStartup(){
   if(gMsg){const m=gMsg;gMsg='';setTimeout(()=>toast(m,6000),400)}
   if(!GA)return;
-  if(tokenOk()){driveSync(false);return}          // 他の手帖でログイン済みならそのまま使う
-  if(!settings.drive_linked)return;
-  if(!GA.silentOk()){setSync('need');return}
-  GA.redirect('none',GA.DRIVE);
+  GA.boot(()=>settings.drive_linked,()=>driveSync(false));   // つないであれば同期。開いている間の見回りもここから
 }
 addEventListener('pageshow',e=>{if(e.persisted){syncing=false;if(settings.drive_linked)driveSync(false)}});
 $('#syncChip').onclick=()=>driveSync(true).then(ok=>{if(ok)toast('Driveと同期しました')});
